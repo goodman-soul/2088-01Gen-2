@@ -427,6 +427,42 @@ void check_timeouts(void) {
     }
 }
 
+void check_state_consistency(void) {
+    for (int i = 0; i < MAX_PRINTERS; i++) {
+        printer_t *p = &g_printers[i];
+        if (p->current_task_id > 0) {
+            print_task_t *t = queue_find(&g_queue, p->current_task_id);
+            if (t && t->status != TASK_PRINTING) {
+                printf("[调度器] 状态修正: 打印机%d的任务#%d状态不匹配，重置为等待中\n",
+                       p->id, p->current_task_id);
+                t->status = TASK_PENDING;
+                t->assigned_printer = -1;
+                p->current_task_id = -1;
+                if (p->state == PRINTER_BUSY) {
+                    p->state = PRINTER_IDLE;
+                }
+            }
+        }
+    }
+
+    for (int i = 0; i < g_queue.count; i++) {
+        print_task_t *t = &g_queue.tasks[i];
+        if (t->status == TASK_PRINTING && t->assigned_printer >= 0) {
+            printer_t *p = &g_printers[t->assigned_printer];
+            if (p->state != PRINTER_BUSY || p->current_task_id != t->id) {
+                printf("[调度器] 状态修正: 任务#%d \"%s\" 显示打印中，但打印机%d不匹配，重置为等待中\n",
+                       t->id, t->name, t->assigned_printer);
+                t->status = TASK_PENDING;
+                t->assigned_printer = -1;
+            }
+        } else if (t->status == TASK_PRINTING && t->assigned_printer < 0) {
+            printf("[调度器] 状态修正: 任务#%d \"%s\" 显示打印中，但未分配打印机，重置为等待中\n",
+                   t->id, t->name);
+            t->status = TASK_PENDING;
+        }
+    }
+}
+
 int spawn_printer(int id) {
     printer_t *p = &g_printers[id];
     p->id = id;
@@ -485,11 +521,38 @@ void handle_messages(void) {
 
         if (msg.type == MSG_HEARTBEAT) {
             if (p->state == PRINTER_DEAD) continue;
-            if (p->state == PRINTER_BUSY && msg.printer_state == PRINTER_IDLE) {
-                p->state = msg.printer_state;
-                p->current_task_id = -1;
-            } else if (p->state == PRINTER_IDLE && msg.printer_state != PRINTER_BUSY) {
-                p->state = msg.printer_state;
+
+            if (msg.task_id == p->current_task_id) {
+                if (p->state == PRINTER_BUSY && msg.printer_state == PRINTER_IDLE) {
+                    printf("[调度器] 打印机%d 状态变化: %s -> %s\n",
+                           p->id, printer_state_str(p->state),
+                           printer_state_str(msg.printer_state));
+                    p->state = msg.printer_state;
+                    p->current_task_id = -1;
+                } else if (p->state == PRINTER_IDLE && msg.printer_state != PRINTER_BUSY) {
+                    if (p->state != msg.printer_state) {
+                        printf("[调度器] 打印机%d 状态变化: %s -> %s\n",
+                               p->id, printer_state_str(p->state),
+                               printer_state_str(msg.printer_state));
+                    }
+                    p->state = msg.printer_state;
+                } else if (msg.printer_state == PRINTER_PAPER_OUT ||
+                           msg.printer_state == PRINTER_JAMMED) {
+                    if (p->state != msg.printer_state) {
+                        printf("[调度器] 打印机%d 状态变化: %s -> %s\n",
+                               p->id, printer_state_str(p->state),
+                               printer_state_str(msg.printer_state));
+                    }
+                    p->state = msg.printer_state;
+                }
+            } else if (p->current_task_id == -1 && msg.task_id == -1) {
+                if (p->state != msg.printer_state &&
+                    msg.printer_state != PRINTER_BUSY) {
+                    printf("[调度器] 打印机%d 状态变化: %s -> %s\n",
+                           p->id, printer_state_str(p->state),
+                           printer_state_str(msg.printer_state));
+                    p->state = msg.printer_state;
+                }
             }
             continue;
         }
@@ -590,6 +653,7 @@ void demo_run(void) {
 
         handle_messages();
         check_timeouts();
+        check_state_consistency();
         dispatch_tasks();
         queue_remove_completed(&g_queue);
 
@@ -633,6 +697,8 @@ void demo_run(void) {
     }
 
     printf("\n=== 演示结束 ===\n");
+    check_state_consistency();
+    queue_remove_completed(&g_queue);
     print_queue_status();
 }
 

@@ -9,6 +9,7 @@ printer_queue
 # Logs and temp files
 *.log
 output*.txt
+test_run*.txt
 
 # macOS
 .DS_Store
