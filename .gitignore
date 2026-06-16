@@ -1,0 +1,14 @@
+# Build outputs
+printer_queue
+*.o
+*.out
+
+# Debug symbols
+*.dSYM/
+
+# Logs and temp files
+*.log
+output*.txt
+
+# macOS
+.DS_Store
